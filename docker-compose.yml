@@ -1,0 +1,93 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: voice_cleanse_postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-voice_cleanse}
+      POSTGRES_USER: ${POSTGRES_USER:-voice_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-voice_pass}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-voice_user} -d ${POSTGRES_DB:-voice_cleanse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  flyway:
+    image: flyway/flyway:10-alpine
+    container_name: voice_cleanse_flyway
+    command: -connectRetries=60 migrate
+    volumes:
+      - ./migrations/sql:/flyway/sql:ro
+      - ./migrations/flyway.conf:/flyway/conf/flyway.conf:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: voice_cleanse_rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-guest}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api-service:
+    build:
+      context: .
+      dockerfile: services/api_service/Dockerfile
+    container_name: voice_cleanse_api
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://voice_user:voice_pass@postgres:5432/voice_cleanse}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672/%2F}
+      DATA_DIR: /data
+      UNET_WEIGHTS_PATH: /data/checkpoints/best_model.pth
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ./data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      flyway:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  audio-worker:
+    build:
+      context: .
+      dockerfile: services/audio_worker/Dockerfile
+    container_name: voice_cleanse_worker
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://voice_user:voice_pass@postgres:5432/voice_cleanse}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672/%2F}
+      DATA_DIR: /data
+      UNET_WEIGHTS_PATH: /data/checkpoints/best_model.pth
+    volumes:
+      - ./data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      flyway:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
