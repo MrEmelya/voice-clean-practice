@@ -1,8 +1,11 @@
-"""Configuration settings loaded from environment variables."""
+"""Configuration settings loaded from environment variables or HashiCorp Vault."""
 
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import time
+
+import hvac
 
 
 @dataclass(frozen=True)
@@ -25,8 +28,33 @@ class Settings:
     dlq_queue: str = "audio.denoise.dlq"
 
 
+def _fetch_vault_secrets() -> dict:
+    """Read application secrets from HashiCorp Vault KV v2."""
+    vault_addr = os.getenv("VAULT_ADDR")
+    if not vault_addr:
+        return {}
+
+    vault_token = os.getenv("VAULT_TOKEN", "dev-only-token")
+    client = hvac.Client(url=vault_addr, token=vault_token)
+
+    for attempt in range(10):
+        try:
+            response = client.secrets.kv.v2.read_secret_version(
+                path="voice-clean/app"
+            )
+            return response["data"]["data"]
+        except Exception:
+            if attempt == 9:
+                raise
+            time.sleep(2)
+
+    return {}
+
+
 def load_settings() -> Settings:
-    """Load runtime settings from environment variables with sensible defaults."""
+    """Load runtime settings from Vault (if configured) or environment variables."""
+    vault_secrets = _fetch_vault_secrets()
+
     data_dir = Path(os.getenv("DATA_DIR", "./data"))
     uploads_dir = data_dir / "uploads"
     results_dir = data_dir / "results"
@@ -39,11 +67,13 @@ def load_settings() -> Settings:
         directory.mkdir(parents=True, exist_ok=True)
 
     return Settings(
-        database_url=os.getenv(
+        database_url=vault_secrets.get("DATABASE_URL")
+        or os.getenv(
             "DATABASE_URL",
             "postgresql://voice_user:voice_pass@localhost:5432/voice_cleanse",
         ),
-        rabbitmq_url=os.getenv(
+        rabbitmq_url=vault_secrets.get("RABBITMQ_URL")
+        or os.getenv(
             "RABBITMQ_URL",
             "amqp://guest:guest@localhost:5672/%2F",
         ),
