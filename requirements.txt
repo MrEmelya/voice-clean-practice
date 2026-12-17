@@ -1,0 +1,16 @@
+torch
+torchaudio
+librosa
+soundfile
+numpy
+pandas
+tqdm
+matplotlib
+pyrnnoise
+pesq
+pystoi
+huggingface_hub
+noisereduce
+av
+pyarrow
+hvac>=2.0.0

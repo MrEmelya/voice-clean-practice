@@ -30,6 +30,9 @@ services:
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     container_name: voice_cleanse_rabbitmq
+    user: "0:0"
+    command: >
+      bash -c "chmod 600 /var/lib/rabbitmq/.erlang.cookie 2>/dev/null || true; rabbitmq-server"
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-guest}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-guest}
@@ -44,14 +47,53 @@ services:
       timeout: 5s
       retries: 12
 
+  vault:
+    image: hashicorp/vault:latest
+    container_name: voice_cleanse_vault
+    ports:
+      - "8200:8200"
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: "dev-only-token"
+      VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+      VAULT_ADDR: "http://127.0.0.1:8200"
+    command: server -dev
+    cap_add:
+      - IPC_LOCK
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  vault-init:
+    image: hashicorp/vault:latest
+    container_name: voice_cleanse_vault_init
+    environment:
+      VAULT_ADDR: "http://vault:8200"
+      VAULT_TOKEN: "dev-only-token"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until vault status >/dev/null 2>&1; do
+          echo "Waiting for Vault..."
+          sleep 1
+        done
+        vault kv put secret/voice-clean/app \
+          DATABASE_URL="postgresql://${POSTGRES_USER:-voice_user}:${POSTGRES_PASSWORD:-voice_pass}@postgres:5432/${POSTGRES_DB:-voice_cleanse}" \
+          RABBITMQ_URL="amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/%2F"
+    depends_on:
+      vault:
+        condition: service_healthy
+    restart: "no"
+
   api-service:
     build:
       context: .
       dockerfile: services/api_service/Dockerfile
     container_name: voice_cleanse_api
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://voice_user:voice_pass@postgres:5432/voice_cleanse}
-      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672/%2F}
+      VAULT_ADDR: "http://vault:8200"
+      VAULT_TOKEN: "dev-only-token"
       DATA_DIR: /data
       UNET_WEIGHTS_PATH: /data/checkpoints/best_model.pth
     ports:
@@ -65,6 +107,8 @@ services:
         condition: service_healthy
       flyway:
         condition: service_completed_successfully
+      vault-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   audio-worker:
@@ -73,8 +117,8 @@ services:
       dockerfile: services/audio_worker/Dockerfile
     container_name: voice_cleanse_worker
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://voice_user:voice_pass@postgres:5432/voice_cleanse}
-      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672/%2F}
+      VAULT_ADDR: "http://vault:8200"
+      VAULT_TOKEN: "dev-only-token"
       DATA_DIR: /data
       UNET_WEIGHTS_PATH: /data/checkpoints/best_model.pth
     volumes:
@@ -85,6 +129,8 @@ services:
       rabbitmq:
         condition: service_healthy
       flyway:
+        condition: service_completed_successfully
+      vault-init:
         condition: service_completed_successfully
     restart: unless-stopped
 
